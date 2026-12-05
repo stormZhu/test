@@ -7,10 +7,12 @@ const playhead = byId("playhead");
 const state = {
   file: null, data: null, result: null, replay: false, position: 0, timer: null,
   chartMode: "price", tab: "trades", selected: null, busy: false, dirty: false,
+  sort: { trades: null, signals: null },
 };
 const currency = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 const precise = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 6 });
 const chart = new MarketChart(byId("market-chart"), byId("chart-tooltip"), selectTrade);
+const legendItems = document.querySelectorAll("[data-chart]");
 const reasons = { take_profit: "止盈", stop_loss: "止损", day_close: "收盘平仓" };
 const phases = { open: "开盘跳空", intrabar: "分钟内", auction: "收盘价", estimated: "估算收盘价" };
 const trendMethods = { regression: "回归斜率", endpoints: "首尾涨跌幅" };
@@ -173,12 +175,10 @@ function render() {
   setText("instrument", result?.symbol || state.data?.symbol || "交易概览");
   setText("report-date", result ? result.date + " · 当日回测" : (dayInput.value || "当日回测"));
   setText("equity-label", view && !view.done ? "当前资金" : "期末资金");
-  setText("run-state", result ? (state.dirty ? "参数已变更" : (view.done ? "已结算" : "回放中")) : "待运行");
+  renderRunState(view?.done);
   if (!view) {
     for (const id of ["net", "return", "equity", "fees", "trade-count", "win-rate", "drawdown"]) setText(id, "—", "");
-    setText("chart-meta", "5 分钟 K 线 · JST");
-    setText("chart-position", "");
-    chart.set(null);
+    renderChart(null);
     renderLedger();
     return;
   }
@@ -203,16 +203,34 @@ function render() {
   renderLedger(view);
 }
 
+function renderRunState(done) {
+  byId("run-state").dataset.state = !state.result ? "pending" : state.dirty ? "dirty" : "ready";
+  setText("run-state", !state.result ? "待运行" : state.dirty ? "参数已变更" : done ? "已结算" : "回放中");
+}
+
 function renderChart(view = snapshot()) {
   const isPrice = state.chartMode === "price";
   byId("price-chart").setAttribute("aria-pressed", String(isPrice));
   byId("equity-chart").setAttribute("aria-pressed", String(!isPrice));
-  byId("chart-legend").hidden = !isPrice;
-  if (!view) return;
+  for (const item of legendItems) item.hidden = item.dataset.chart !== state.chartMode;
+  setText("chart-heading", isPrice ? "盘中走势" : "资金曲线");
+  byId("market-chart").setAttribute("aria-label", isPrice
+    ? "盘中 K 线、成交量和模拟成交图。可在交易复盘查看明细。"
+    : "按分钟显示账户资金和初始资金基准。");
+  const priceMeta = view ? view.candles.length + " 根完整 K 线 · 5 分钟 · JST" : "5 分钟 K 线 · JST";
+  setText("chart-meta", isPrice ? priceMeta : "按分钟估值 · 含持仓浮动盈亏 · JST");
+  if (!view) {
+    setText("chart-position", "");
+    chart.set(null);
+    return;
+  }
   const { gaps, ignored_rows: ignoredRows, close_source: closeSource } = state.result.quality;
   const missing = view.frame?.missing_count || 0;
-  setText("chart-meta", isPrice ? view.candles.length + " 根完整 K 线 · 5 分钟 · JST" : "日元 · 含持仓浮动盈亏 · JST");
-  setText("chart-position", view.frame?.position ? "当前持仓 " + side(view.frame.position) : "当前空仓");
+  const selected = isPrice && view.trades.find(trade => trade.id === state.selected);
+  const position = view.frame?.position ? "当前持仓 " + side(view.frame.position) : "当前空仓";
+  setText("chart-position", selected
+    ? "#" + selected.id + " " + side(selected.direction) + " · 净收益 " + yen(selected.net, true)
+    : position);
   setText("quality-summary", missing ? "数据质量 · 缺 " + missing + " 分钟" : "数据质量");
   const ranges = gaps.filter(gap => gap.start < view.visibleAt).map(gap => {
     const end = gap.end < view.visibleAt ? gap.end : view.visibleAt;
@@ -229,10 +247,11 @@ function renderChart(view = snapshot()) {
   chart.set({ ...view, gaps, selected: state.selected, mode: state.chartMode });
 }
 
-function tableRow(cells) {
+function tableRow(cells, columns) {
   const row = document.createElement("tr");
-  for (const value of cells) {
+  for (const [index, value] of cells.entries()) {
     const cell = row.insertCell();
+    cell.className = columns[index][1] ?? "";
     if (value instanceof Node) cell.append(value);
     else cell.textContent = value;
   }
@@ -248,6 +267,14 @@ function span(text, className) {
 
 function directionChip(direction) {
   return span(side(direction), "direction-chip " + tone(direction));
+}
+
+function stackedCell(primary, detail) {
+  const cell = span(primary, "stacked-cell");
+  const secondary = document.createElement("small");
+  secondary.textContent = detail;
+  cell.append(secondary);
+  return cell;
 }
 
 function exitLabel(trade) {
@@ -319,12 +346,18 @@ function showTradeEvidence(trade) {
   byId("trade-explanation").showModal();
 }
 
-function tradeRow(trade) {
+function tradeRow(trade, columns) {
   const link = document.createElement("button");
   link.type = "button";
   link.className = "row-link";
   link.textContent = "#" + trade.id;
   link.setAttribute("aria-label", "定位第 " + trade.id + " 笔成交");
+  link.addEventListener("click", event => {
+    event.stopPropagation();
+    selectTrade(trade.id, false);
+    byId("chart-panel").scrollIntoView({ block: "nearest" });
+    byId("chart-heading").focus({ preventScroll: true });
+  });
   const evidenceButton = document.createElement("button");
   evidenceButton.type = "button";
   evidenceButton.className = "trade-evidence-button";
@@ -339,25 +372,25 @@ function tradeRow(trade) {
   actions.className = "trade-row-actions";
   actions.append(link, evidenceButton);
   const reason = trade.exit_phase === "estimated"
-    ? exitLabel(trade) + "（参考 " + clock(trade.reference_at) + "）"
+    ? stackedCell(exitLabel(trade), "参考 " + clock(trade.reference_at))
     : exitLabel(trade);
   const row = tableRow([
-    actions, directionChip(trade.direction), clock(trade.signal_at),
-    clock(trade.entry_at) + " / " + precise.format(trade.entry_price),
-    clock(trade.exit_at) + " / " + precise.format(trade.exit_price),
-    reason, trade.shares, yen(trade.gross, true), yen(trade.fees),
-    span(yen(trade.net, true), tone(trade.net)), yen(trade.cumulative, true),
-  ]);
+    actions, directionChip(trade.direction), span(yen(trade.net, true), tone(trade.net)),
+    stackedCell(clock(trade.entry_at), "¥" + precise.format(trade.entry_price)),
+    stackedCell(clock(trade.exit_at), "¥" + precise.format(trade.exit_price)),
+    reason, clock(trade.signal_at), precise.format(trade.shares),
+    yen(trade.gross, true), yen(trade.fees), yen(trade.cumulative, true),
+  ], columns);
   row.className = "trade-row" + (state.selected === trade.id ? " selected" : "");
   row.dataset.tradeId = trade.id;
   row.addEventListener("click", () => selectTrade(trade.id, false));
   return row;
 }
 
-function signalRow(signal) {
+function signalRow(signal, columns) {
   const cells = [
     "#" + signal.id, clock(signal.at), directionChip(signal.direction),
-    pct(signal.change, true),
+    span(pct(signal.change, true), tone(signal.change)),
     signal.status === "neutral" && signal.basis ? breakoutReasons[signal.basis.reason] : statuses[signal.status],
     clock(signal.resolved_at),
   ];
@@ -366,7 +399,7 @@ function signalRow(signal) {
     cells.push("收 " + precise.format(basis.close) + " · 区间 " + precise.format(basis.lower) + "–"
       + precise.format(basis.upper) + " · 缓冲 " + precise.format(basis.buffer));
   }
-  return tableRow(cells);
+  return tableRow(cells, columns);
 }
 
 function filteredRows(view) {
@@ -374,14 +407,67 @@ function filteredRows(view) {
   const direction = byId("direction").value;
   const reason = byId("reason").value;
   const isTrades = state.tab === "trades";
-  return (isTrades ? view.trades : view.signals).filter(row =>
+  const rows = (isTrades ? view.trades : view.signals).filter(row =>
     (!direction || row.direction === Number(direction)) && (!isTrades || !reason || row.reason === reason)
   );
+  const sort = state.sort[state.tab];
+  if (sort) rows.sort((a, b) => sort.order * (Number(a[sort.key]) - Number(b[sort.key])));
+  return rows;
 }
 
-const tradeColumns = ["成交", "方向", "信号", "开仓时间 / 价格", "平仓时间 / 价格", "退出原因", "股数", "毛收益", "手续费", "净收益", "累计净收益"];
-const signalColumns = ["信号", "判断时间", "方向", "趋势幅度", "处理结果", "处理时间"];
-const breakoutColumns = ["信号", "判断时间", "方向", "越界幅度", "处理结果", "处理时间", "判断依据（日元）"];
+const tradeColumns = [
+  ["成交"], ["方向"], ["净收益", "numeric net-cell", "net"], ["开仓"], ["平仓"], ["退出原因"],
+  ["信号时间"], ["股数", "numeric"], ["毛收益", "numeric"], ["手续费", "numeric"], ["累计净收益", "numeric"],
+];
+const signalColumns = [
+  ["信号"], ["判断时间"], ["方向"], ["趋势幅度", "numeric", "change"], ["处理结果"], ["处理时间"],
+];
+const breakoutColumns = [
+  ...signalColumns.slice(0, 3), ["越界幅度", "numeric", "change"],
+  ...signalColumns.slice(4), ["判断依据（日元）"],
+];
+
+function renderLedgerHead(columns, layout) {
+  const head = byId("table-head");
+  if (head.dataset.layout !== layout) {
+    const headings = document.createElement("tr");
+    for (const [label, className, key] of columns) {
+      const heading = document.createElement("th");
+      heading.className = className ?? "";
+      heading.scope = "col";
+      heading.textContent = label;
+      if (key) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "sort-button";
+        button.textContent = label;
+        button.setAttribute("aria-label", "按" + label + "排序");
+        const indicator = span("↕", "");
+        indicator.setAttribute("aria-hidden", "true");
+        button.append(indicator);
+        button.addEventListener("click", () => {
+          const current = state.sort[state.tab];
+          state.sort[state.tab] = current?.key !== key ? { key, order: -1 }
+            : current.order === -1 ? { key, order: 1 } : null;
+          byId("table-wrap").scrollTop = 0;
+          renderLedger();
+        });
+        heading.replaceChildren(button);
+        heading.dataset.sortKey = key;
+      }
+      headings.append(heading);
+    }
+    head.replaceChildren(headings);
+    head.dataset.layout = layout;
+  }
+  const sort = state.sort[state.tab];
+  for (const heading of head.querySelectorAll("[data-sort-key]")) {
+    const order = sort?.key === heading.dataset.sortKey ? sort.order : 0;
+    if (order) heading.setAttribute("aria-sort", order === 1 ? "ascending" : "descending");
+    else heading.removeAttribute("aria-sort");
+    heading.querySelector("span").textContent = order === 1 ? "↑" : order === -1 ? "↓" : "↕";
+  }
+}
 
 function renderLedger(view = snapshot()) {
   const isTrades = state.tab === "trades";
@@ -399,16 +485,11 @@ function renderLedger(view = snapshot()) {
   const total = view ? (isTrades ? view.trades.length : view.signals.length) : 0;
   setText("ledger-meta", view ? "显示 " + rows.length + " / " + total + (isTrades ? " 笔成交" : " 条信号") :
     "查看模拟成交与策略信号");
-  const headings = document.createElement("tr");
-  const columns = state.result?.config.algorithm === "breakout" ? breakoutColumns : signalColumns;
-  for (const label of isTrades ? tradeColumns : columns) {
-    const heading = document.createElement("th");
-    heading.textContent = label;
-    heading.scope = "col";
-    headings.append(heading);
-  }
-  byId("table-head").replaceChildren(headings);
-  byId("table-body").replaceChildren(...rows.map(isTrades ? tradeRow : signalRow));
+  const isBreakout = state.result?.config.algorithm === "breakout";
+  const columns = isTrades ? tradeColumns : isBreakout ? breakoutColumns : signalColumns;
+  renderLedgerHead(columns, isTrades ? "trades" : isBreakout ? "breakout" : "signals");
+  const makeRow = isTrades ? tradeRow : signalRow;
+  byId("table-body").replaceChildren(...rows.map(row => makeRow(row, columns)));
 }
 
 function selectTrade(id, fromChart) {
@@ -580,7 +661,7 @@ form.addEventListener("input", event => {
   if (event.target === form.elements.algorithm) updateStrategyFields();
   if (event.target.name && state.result) {
     state.dirty = true;
-    setText("run-state", "参数已变更");
+    renderRunState(false);
     notice("参数已更改，重新运行后生效。");
   }
 });

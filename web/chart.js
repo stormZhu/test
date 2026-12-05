@@ -1,8 +1,30 @@
 const minuteOf = stamp => Number(stamp.slice(11, 13)) * 60 + Number(stamp.slice(14, 16));
 export const clock = stamp => stamp ? stamp.slice(11, 16) : "—";
 const plotMinute = value => value <= 690 ? value - 540 : value >= 750 ? value - 750 + 166 : 158;
-const formatAxis = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+const font = '11px "Segoe UI", "Microsoft YaHei", sans-serif';
 const formatPrice = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 6 });
+const formatMoney = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+const formatVolume = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
+const positive = "#258b72";
+const negative = "#bf6245";
+const equityColor = "#304eaa";
+const axisColor = "#56647a";
+const gridColor = "#e6ebf3";
+
+function axisTicks(values) {
+  if (!values.length) return [];
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const margin = (max - min) * .07 || Math.max(.01, Math.abs(max) * .0001);
+  const low = min - margin;
+  const high = max + margin;
+  const spacing = (high - low) / 5;
+  const scale = 10 ** Math.floor(Math.log10(spacing));
+  const step = [1, 2, 2.5, 5, 10].find(multiplier => multiplier * scale >= spacing) * scale;
+  const first = Math.floor(low / step);
+  const last = Math.ceil(high / step);
+  return Array.from({ length: last - first + 1 }, (_, index) => (first + index) * step);
+}
 
 export class MarketChart {
   constructor(canvas, tooltip, onTrade) {
@@ -13,14 +35,17 @@ export class MarketChart {
     this.view = null;
     this.hover = null;
     this.markers = [];
-    this.candleHits = [];
-    this.frameHits = [];
-    new ResizeObserver(() => this.draw()).observe(canvas);
+    this.hits = [];
+    new ResizeObserver(() => {
+      if (this.hover) this.clearHover();
+      else this.draw();
+    }).observe(canvas);
     canvas.addEventListener("pointermove", event => this.pointer(event));
     canvas.addEventListener("pointerleave", () => this.clearHover());
     canvas.addEventListener("click", event => {
-      const result = this.markerAt(this.coordinates(event));
-      if (result?.trade) this.onTrade(result.trade.id, true);
+      const marker = this.markerAt(this.coordinates(event));
+      if (marker?.trade) this.onTrade(marker.trade.id, true);
+      else if (event.pointerType === "touch") this.pointer(event);
     });
   }
 
@@ -28,6 +53,7 @@ export class MarketChart {
     this.view = view;
     this.hover = null;
     this.tooltip.hidden = true;
+    this.canvas.style.cursor = "";
     this.draw();
   }
 
@@ -39,52 +65,66 @@ export class MarketChart {
   markerAt(point) {
     return this.markers.reduce((best, mark) => {
       const distance = Math.hypot(mark.x - point.x, mark.y - point.y);
-      return distance < (best?.distance ?? 11) ? { ...mark, distance } : best;
+      return distance <= (best?.distance ?? 10) ? { ...mark, distance } : best;
     }, null);
   }
 
   clearHover() {
+    if (!this.hover) return;
     this.tooltip.hidden = true;
     this.hover = null;
-    this.canvas.style.cursor = "default";
+    this.canvas.style.cursor = "";
     this.draw();
   }
 
   pointer(event) {
-    if (!this.view) return;
+    if (!this.plot) return;
     const point = this.coordinates(event);
+    const { left, right, top, bottom } = this.plot;
     const marker = this.markerAt(point);
     const isPrice = this.view.mode === "price";
-    const hits = isPrice ? this.candleHits : this.frameHits;
-    const nearest = hits.reduce((best, hit) => {
+    const nearest = this.hits.reduce((best, hit) => {
       const distance = Math.abs(hit.x - point.x);
       return distance < (best?.distance ?? (isPrice ? 15 : 8)) ? { ...hit, distance } : best;
     }, null);
-    if (point.y < 6 || point.y > this.canvas.clientHeight - 24 || (!marker && !nearest)) {
+    if (!marker && (point.x < left || point.x > right || point.y < top || point.y > bottom || !nearest)) {
       this.clearHover();
       return;
     }
-    let label;
-    if (marker) {
-      label = [marker.label, clock(marker.at), "¥" + formatPrice.format(marker.price)].join("\n");
-    } else if (isPrice) {
-      const bar = nearest.value;
-      label = [
-        clock(bar.start) + "  5 分钟 K 线",
-        "开 " + formatPrice.format(bar.open) + "    高 " + formatPrice.format(bar.high),
-        "低 " + formatPrice.format(bar.low) + "    收 " + formatPrice.format(bar.close),
-        "成交量 " + Number(bar.volume).toLocaleString("zh-CN"),
-      ].join("\n");
-    } else {
-      label = clock(nearest.value.at) + "\n资金 ¥" + formatPrice.format(nearest.value.equity);
+    const hit = marker || nearest;
+    if (this.hover?.x !== hit.x || this.hover?.y !== hit.y) {
+      this.hover = hit;
+      this.draw();
     }
-    this.hover = marker || nearest;
-    this.tooltip.textContent = label;
+    this.tooltip.textContent = this.tooltipLabel(hit, isPrice);
     this.tooltip.hidden = false;
-    this.tooltip.style.top = Math.max(3, Math.min(this.canvas.clientHeight - this.tooltip.offsetHeight - 10, point.y - 70)) + "px";
-    this.tooltip.style.left = Math.max(1, Math.min(this.canvas.clientWidth - this.tooltip.offsetWidth - 2, point.x + 13)) + "px";
+    const tooltipLeft = point.x + 14 + this.tooltip.offsetWidth <= this.canvas.clientWidth
+      ? point.x + 14 : point.x - this.tooltip.offsetWidth - 14;
+    const tooltipTop = point.y - this.tooltip.offsetHeight - 12;
+    this.tooltip.style.left = Math.max(1, tooltipLeft) + "px";
+    this.tooltip.style.top = Math.max(2, Math.min(this.canvas.clientHeight - this.tooltip.offsetHeight - 3, tooltipTop)) + "px";
     this.canvas.style.cursor = marker?.trade ? "pointer" : "crosshair";
-    this.draw();
+  }
+
+  tooltipLabel(hit, isPrice) {
+    if (hit.label) {
+      const title = hit.trade ? "#" + hit.trade.id + "  " + hit.label : hit.label;
+      return title + " · " + clock(hit.at) + "\n成交价 ¥" + formatPrice.format(hit.price);
+    }
+    if (isPrice) {
+      const bar = hit.value;
+      return [
+        clock(bar.start) + "  5 分钟 K 线",
+        "开 " + formatPrice.format(bar.open) + "   高 " + formatPrice.format(bar.high),
+        "低 " + formatPrice.format(bar.low) + "   收 " + formatPrice.format(bar.close),
+        "成交量 " + Number(bar.volume).toLocaleString("zh-CN") + " 股",
+      ].join("\n");
+    }
+    const initial = Number(this.view.frames[0].equity);
+    const equity = Number(hit.value.equity);
+    const difference = (equity - initial) / initial * 100;
+    return clock(hit.value.at) + "\n账户资金 ¥" + formatMoney.format(equity)
+      + "\n较初始 " + (difference > 0 ? "+" : "") + difference.toFixed(2) + "%";
   }
 
   draw() {
@@ -92,113 +132,118 @@ export class MarketChart {
     const height = this.canvas.clientHeight;
     if (!width || !height) return;
     const scale = window.devicePixelRatio || 1;
-    this.canvas.width = Math.round(width * scale);
-    this.canvas.height = Math.round(height * scale);
+    const pixelsWide = Math.round(width * scale);
+    const pixelsHigh = Math.round(height * scale);
+    if (this.canvas.width !== pixelsWide || this.canvas.height !== pixelsHigh) {
+      this.canvas.width = pixelsWide;
+      this.canvas.height = pixelsHigh;
+    }
     const ctx = this.context;
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
-    ctx.font = '11px "Segoe UI", "Microsoft YaHei", sans-serif';
+    ctx.clearRect(0, 0, width, height);
+    ctx.font = font;
     this.markers = [];
-    this.frameHits = [];
-    this.candleHits = [];
+    this.hits = [];
+    this.plot = null;
     if (!this.view) {
       this.message(width, height, "运行回测以查看盘中走势");
       return;
     }
+
     const { mode, candles, frames, trades, signals, gaps, visibleAt, selected } = this.view;
     const isPrice = mode === "price";
+    const openSignal = isPrice && signals.findLast(signal =>
+      signal.status === "entered" && !trades.some(trade => trade.signal_id === signal.id)
+    );
     const values = isPrice
       ? candles.flatMap(bar => [Number(bar.high), Number(bar.low)])
       : frames.map(frame => Number(frame.equity));
     if (isPrice) {
       for (const trade of trades) values.push(Number(trade.entry_price), Number(trade.exit_price));
+      if (openSignal) values.push(Number(openSignal.entry_price));
     }
-    const openSignal = signals.findLast(signal =>
-      signal.status === "entered" && !trades.some(trade => trade.signal_id === signal.id)
-    );
-    if (isPrice && openSignal) values.push(Number(openSignal.entry_price));
-    let low = values.length ? Math.min(...values) : 0;
-    let high = values.length ? Math.max(...values) : 1;
-    const pad = (high - low) * .09 || Math.max(0.01, high * .0001);
-    low -= pad;
-    high += pad;
+    const ticks = axisTicks(values);
+    const low = ticks[0] ?? 0;
+    const high = ticks.at(-1) ?? 1;
+    const labels = ticks.map(value => formatPrice.format(Number(value.toPrecision(14))));
+    const axisWidth = Math.max(44, ...labels.map(label => ctx.measureText(label).width));
     const left = 13;
-    const right = Math.max(left + 10, width - Math.max(57, ctx.measureText(formatAxis.format(high)).width + 12));
-    const top = 12;
+    const right = Math.max(left + 10, width - axisWidth - 15);
+    const top = 26;
     const bottom = height - 26;
-    const x = value => left + (plotMinute(value) / 346) * (right - left);
-    const y = value => bottom - (Number(value) - low) / (high - low) * (bottom - top);
-    const last = visibleAt ? minuteOf(visibleAt) : 540;
-    this.axes({ x, top, bottom, left, right, low, high, width, values });
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(left - 1, top - 1, right - left + 2, bottom - top + 2);
-    ctx.clip();
-    this.background({ x, top, bottom, gaps, last });
+    const volumeTop = isPrice ? bottom - 45 : bottom;
+    const priceBottom = isPrice ? volumeTop - 9 : bottom;
+    const x = value => left + plotMinute(value) / 346 * (right - left);
+    const y = value => priceBottom - (Number(value) - low) / (high - low) * (priceBottom - top);
+    this.plot = { left, right, top, bottom };
+
+    this.background(x, top, bottom, gaps, visibleAt);
+    this.axes({ x, y, top, bottom, left, right, width, ticks, labels, isPrice });
     if (isPrice) {
-      this.drawCandles(candles, x, y, right - left);
+      this.drawCandles(candles, x, y, volumeTop, this.plot);
+      const selectedTrade = trades.find(trade => trade.id === selected);
       for (const trade of trades) {
-        this.drawTrade(trade, x, y, trade.id === selected);
+        if (trade !== selectedTrade) this.drawTrade(trade, x, y, false);
       }
       if (openSignal) {
         this.drawMarker(x(minuteOf(openSignal.resolved_at)), y(openSignal.entry_price),
           openSignal.direction, openSignal.entry_price, openSignal.resolved_at, null, false);
       }
+      if (selectedTrade) this.drawTrade(selectedTrade, x, y, true);
     } else {
-      this.drawEquity(frames, x, y, bottom, top);
+      this.drawEquity(frames, x, y, this.plot);
     }
-    if (this.hover) {
-      ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = "#7c9489";
-      ctx.beginPath();
-      ctx.moveTo(this.hover.x, top);
-      ctx.lineTo(this.hover.x, bottom);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-    ctx.restore();
-    if (!values.length) this.message(width, height, isPrice ? "等待完整的 5 分钟 K 线" : "等待回放");
+    if (this.hover) this.drawCrosshair(this.plot, priceBottom);
+    if (!values.length) this.message(width, height, "等待完整的 5 分钟 K 线");
   }
 
-  axes({ x, top, bottom, left, right, low, high, width, values }) {
+  axes({ x, y, top, bottom, left, right, width, ticks, labels, isPrice }) {
     const ctx = this.context;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    for (let i = 0; i < 5; i += 1) {
-      const line = top + (bottom - top) * i / 4;
-      ctx.strokeStyle = "#e5ede6";
+    ctx.fillStyle = axisColor;
+    ctx.fillText(isPrice ? "价格（¥）" : "资金（¥）", left, 12);
+    if (x(750) - x(690) > 33) {
+      ctx.textAlign = "center";
+      ctx.fillText("午休", (x(690) + x(750)) / 2, 12);
+    }
+    ctx.textAlign = "left";
+    ctx.strokeStyle = gridColor;
+    for (const [index, value] of ticks.entries()) {
+      const line = y(value);
       ctx.beginPath();
       ctx.moveTo(left, line);
       ctx.lineTo(right, line);
       ctx.stroke();
-      ctx.fillStyle = "#596e64";
-      if (values.length) ctx.fillText(formatAxis.format(high - (high - low) * i / 4), right + 6, line);
+      ctx.fillText(labels[index], right + 7, line);
     }
-    const ticks = width < 500
-      ? [[540, "09:00"], [630, "10:30"], [750, "12:30"], [840, "14:00"], [930, "15:30"]]
-      : [[540, "09:00"], [600, "10:00"], [660, "11:00"], [750, "12:30"], [810, "13:30"], [870, "14:30"], [930, "15:30"]];
-    for (const [minute, label] of ticks) {
+    ctx.beginPath();
+    ctx.moveTo(left, bottom);
+    ctx.lineTo(right, bottom);
+    ctx.stroke();
+    const times = width < 520
+      ? [540, 630, 750, 840, 930]
+      : [540, 570, 600, 630, 660, 750, 780, 810, 840, 870, 900, 930];
+    for (const minute of times) {
       const px = x(minute);
-      ctx.strokeStyle = "#e9efea";
       ctx.beginPath();
       ctx.moveTo(px, top);
       ctx.lineTo(px, bottom + 4);
       ctx.stroke();
       ctx.textAlign = minute === 540 ? "left" : "center";
-      ctx.fillStyle = "#596e64";
+      const label = String(Math.floor(minute / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0");
       ctx.fillText(label, px, bottom + 14);
     }
+    ctx.textAlign = "left";
+    ctx.fillText("JST", right + 23, bottom + 14);
   }
 
-  background({ x, top, bottom, gaps, last }) {
+  background(x, top, bottom, gaps, visibleAt) {
     const ctx = this.context;
-    ctx.fillStyle = "#f1f5f1";
+    ctx.fillStyle = "#eef1f6";
     ctx.fillRect(x(690), top, x(750) - x(690), bottom - top);
-    if (x(750) - x(690) > 27) {
-      ctx.fillStyle = "#698074";
-      ctx.textAlign = "center";
-      ctx.fillText("午休", (x(690) + x(750)) / 2, top + 12);
-    }
-    ctx.fillStyle = "#f9edd1a6";
+    ctx.fillStyle = "#f9edd1";
+    const last = minuteOf(visibleAt);
     for (const gap of gaps) {
       const start = minuteOf(gap.start);
       const end = Math.min(last, minuteOf(gap.end));
@@ -206,22 +251,35 @@ export class MarketChart {
     }
   }
 
-  drawCandles(candles, x, y, plotWidth) {
+  drawCandles(candles, x, y, volumeTop, { left, right, bottom }) {
     const ctx = this.context;
-    const body = Math.min(10, Math.max(2, plotWidth / 87));
+    const body = Math.min(10, Math.max(2, (right - left) / 108));
+    const maxVolume = Math.max(0, ...candles.map(bar => Number(bar.volume)));
     for (const bar of candles) {
       const px = x(minuteOf(bar.start) + 2.5);
       const opening = y(bar.open);
       const close = y(bar.close);
-      const positive = Number(bar.close) >= Number(bar.open);
-      ctx.strokeStyle = positive ? "#2c8e72" : "#be6747";
-      ctx.fillStyle = positive ? "#68b99f" : "#d28b6e";
+      const rising = Number(bar.close) >= Number(bar.open);
+      ctx.strokeStyle = ctx.fillStyle = rising ? positive : negative;
       ctx.beginPath();
       ctx.moveTo(px, y(bar.high));
       ctx.lineTo(px, y(bar.low));
       ctx.stroke();
       ctx.fillRect(px - body / 2, Math.min(opening, close), body, Math.max(1.5, Math.abs(close - opening)));
-      this.candleHits.push({ x: px, value: bar });
+      if (maxVolume) {
+        const volume = (bottom - volumeTop) * Number(bar.volume) / maxVolume;
+        ctx.fillStyle = rising ? "#b7ddd2" : "#eac4b8";
+        ctx.fillRect(px - body / 2, bottom - volume, body, volume);
+      }
+      this.hits.push({ x: px, y: close, value: bar });
+    }
+    ctx.fillStyle = axisColor;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText("成交量（股）", left + 3, volumeTop - 3);
+    if (maxVolume) {
+      ctx.fillText(formatVolume.format(maxVolume), right + 7, volumeTop + 6);
+      ctx.fillText("0", right + 7, bottom);
     }
   }
 
@@ -232,7 +290,7 @@ export class MarketChart {
     const exitX = x(minuteOf(trade.exit_at) + (trade.exit_phase === "intrabar" ? .5 : 0));
     const exitY = y(trade.exit_price);
     if (selected) {
-      ctx.strokeStyle = "#394964";
+      ctx.strokeStyle = "#344b77";
       ctx.lineWidth = 1.5;
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
@@ -248,7 +306,7 @@ export class MarketChart {
 
   drawMarker(x, y, side, price, at, trade, selected) {
     const ctx = this.context;
-    const size = selected ? 6 : 4.5;
+    const size = selected ? 7 : 5;
     ctx.fillStyle = side === 1 ? "#087654" : side === -1 ? "#ba4d24" : "#344b77";
     ctx.strokeStyle = "#fff";
     ctx.lineWidth = 1.4;
@@ -268,32 +326,70 @@ export class MarketChart {
     this.markers.push({ x, y, label, price, at, trade });
   }
 
-  drawEquity(frames, x, y, bottom, top) {
-    if (!frames.length) return;
+  drawEquity(frames, x, y, { left, right, top, bottom }) {
     const ctx = this.context;
-    const coords = frames.map(value => ({ x: x(minuteOf(value.at)), y: y(value.equity), value }));
-    this.frameHits = coords;
+    const baseline = y(frames[0].equity);
+    const sessions = [[], []];
+    for (const value of frames) {
+      const minute = minuteOf(value.at);
+      sessions[Number(minute >= 750)].push({ x: x(minute), y: y(value.equity), value });
+    }
+    this.hits = sessions.flat();
     const area = ctx.createLinearGradient(0, top, 0, bottom);
-    area.addColorStop(0, "#6cc6a67a");
-    area.addColorStop(1, "#6cc6a60d");
-    const [first] = coords;
+    area.addColorStop(0, "#6b88ed38");
+    area.addColorStop(1, "#6b88ed06");
+    for (const coords of sessions) {
+      if (!coords.length) continue;
+      const first = coords[0];
+      const last = coords.at(-1);
+      ctx.beginPath();
+      ctx.moveTo(first.x, first.y);
+      for (const point of coords.slice(1)) ctx.lineTo(point.x, point.y);
+      ctx.strokeStyle = equityColor;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.lineTo(last.x, bottom);
+      ctx.lineTo(first.x, bottom);
+      ctx.closePath();
+      ctx.fillStyle = area;
+      ctx.fill();
+    }
+    ctx.strokeStyle = "#6a7892";
+    ctx.setLineDash([4, 4]);
     ctx.beginPath();
-    ctx.moveTo(first.x, first.y);
-    for (const point of coords.slice(1)) ctx.lineTo(point.x, point.y);
-    ctx.strokeStyle = "#177a60";
-    ctx.lineWidth = 2;
+    ctx.moveTo(left, baseline);
+    ctx.lineTo(right, baseline);
     ctx.stroke();
-    ctx.lineWidth = 1;
-    ctx.lineTo(coords.at(-1).x, bottom);
-    ctx.lineTo(first.x, bottom);
-    ctx.closePath();
-    ctx.fillStyle = area;
+    ctx.setLineDash([]);
+    const latest = this.hits.at(-1);
+    ctx.fillStyle = equityColor;
+    ctx.strokeStyle = "#fff";
+    ctx.beginPath();
+    ctx.arc(latest.x, latest.y, 3.5, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
+  }
+
+  drawCrosshair({ left, right, top, bottom }, priceBottom) {
+    const ctx = this.context;
+    const { x, y } = this.hover;
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = "#8491a8";
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, bottom);
+    if (y >= top && y <= priceBottom) {
+      ctx.moveTo(left, y);
+      ctx.lineTo(right, y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   message(width, height, message) {
     const ctx = this.context;
-    ctx.fillStyle = "#597267";
+    ctx.fillStyle = axisColor;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = '13px "Segoe UI", "Microsoft YaHei", sans-serif';
