@@ -104,7 +104,11 @@ class SimulatorTests(unittest.TestCase):
         result = self.simulate(signal_window() + [bar(at(9, 10), 100, high=102, low=100, close=101)], config)
         trade = result["trades"][0]
         self.assertEqual(trade["entry_at"], at(9, 10))
+        self.assertEqual(trade["entry_market_open"], D(100))
         self.assertEqual(trade["entry_price"], D("100.100000"))
+        self.assertEqual(trade["take_profit_price"], D("101.101000"))
+        self.assertEqual(trade["exit_reference_price"], trade["take_profit_price"])
+        self.assertEqual(trade["exit_bar"], {"open": D(100), "high": D(102), "low": D(100)})
         self.assertEqual(trade["exit_price"], D("100.999899"))
         self.assertEqual(trade["fees"], D(4))
         self.assertEqual(trade["net"], D("4.998990"))
@@ -124,6 +128,9 @@ class SimulatorTests(unittest.TestCase):
                 self.assertEqual(trade["reason"], "stop_loss")
                 self.assertEqual(trade["net"], D(-10))
                 self.assertTrue(trade["ambiguous"])
+                self.assertEqual(trade["exit_reference_price"], trade["stop_loss_price"])
+                self.assertEqual(trade["exit_bar"]["high"], D(102))
+                self.assertEqual(trade["exit_bar"]["low"], D(98))
 
     def test_stop_loss_at_open_can_exceed_configured_loss(self):
         for direction in (1, -1):
@@ -134,6 +141,7 @@ class SimulatorTests(unittest.TestCase):
                 ])
                 trade = result["trades"][0]
                 self.assertEqual(trade["exit_phase"], "open")
+                self.assertEqual(trade["exit_reference_price"], trade["exit_bar"]["open"])
                 self.assertEqual(trade["net"], D(-30))
                 self.assertFalse(trade["ambiguous"])
 
@@ -192,6 +200,7 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(result["quality"]["ignored_rows"], 1)
         self.assertEqual(trade["exit_at"], at(15, 30))
         self.assertEqual(trade["reference_at"], at(15, 24))
+        self.assertEqual(trade["exit_reference_price"], D("100.5"))
         self.assertEqual(trade["exit_price"], D("100.5"))
         self.assertEqual(trade["exit_phase"], "estimated")
 

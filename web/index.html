@@ -12,7 +12,37 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>日股模拟交易台</div>
-      <div class="session-note"><span></span>本地模拟 <b aria-hidden="true">·</b> 东京时间 JST</div>
+      <div class="topbar-actions">
+        <div class="session-note"><span></span>本地模拟 <b aria-hidden="true">·</b> 东京时间 JST</div>
+        <details class="help-manual">
+          <summary>帮助手册</summary>
+          <div class="manual-content" role="region" aria-labelledby="manual-title" tabindex="0">
+            <h2 id="manual-title">回测工作原理</h2>
+            <section class="manual-section">
+              <h3>行情数据与 5 分钟 K 线</h3>
+              <p>选择 UTF-8 的 1 分钟 CSV 和交易日。系统把每 5 条连续分钟线合为一根 5 分钟 K 线，完整收盘后才用它判断趋势。午休或数据缺口后，重新累积观察根数。界面时间统一为东京时间 JST。</p>
+            </section>
+            <section class="manual-section">
+              <h3>信号与开仓</h3>
+              <p>回归斜率用窗口内所有收盘价拟合趋势。首尾涨跌幅比较窗口第一根与最后一根收盘价。区间突破要求最新收盘价越过前 N 根的高低区间，再超过波动缓冲。空仓时，方向信号按紧接着的一分钟开盘价模拟开仓，缺行情、零成交量或资金不足时跳过。</p>
+            </section>
+            <section class="manual-section">
+              <h3>止盈、止损与收盘平仓</h3>
+              <p>持仓后，每分钟先看开盘价是否跳空越过止盈或止损价。如果开盘未触发，再用最高价和最低价判断是否触及阈值。普通触价以阈值为模拟成交基准，跳空以开盘价为基准。同一分钟触及两边且无法判断先后时，按止损计算。</p>
+              <p>仍有持仓时，用 15:30 的收盘价平仓。缺少该条行情时，用当日最后一条连续交易行情的收盘价估算，并在明细中标记。</p>
+            </section>
+            <section class="manual-section">
+              <h3>净收益与交易成本</h3>
+              <p>做多的毛收益等于（平仓价 − 开仓价）× 股数，做空则用（开仓价 − 平仓价）× 股数。两个成交价都计入滑点，再从毛收益中扣掉开仓和平仓手续费，就是净收益。1 bps 等于 0.01%。</p>
+              <p>资金曲线包含未平仓的浮动盈亏。最大回撤是资金从此前高点下跌的最大比例。</p>
+            </section>
+            <section class="manual-section">
+              <h3>怎么复盘</h3>
+              <p>点每笔成交旁的「看依据」，可核对当时的信号、阈值、撮合价格和收益。点击成交编号可在 K 线上定位。信号记录也会写明为什么观望或跳过开仓。分钟线只记录价格范围，模拟成交无法还原当时的盘口、排队成交或分钟内的价格先后。</p>
+            </section>
+          </div>
+        </details>
+      </div>
     </div>
   </header>
   <main class="workspace">
@@ -222,6 +252,26 @@
       </section>
     </div>
   </main>
+  <dialog class="trade-explanation" id="trade-explanation" aria-labelledby="explanation-title">
+    <div class="explanation-header">
+      <h2 id="explanation-title">成交依据</h2>
+      <form method="dialog"><button class="button secondary" type="submit">关闭</button></form>
+    </div>
+    <div class="explanation-body">
+      <section>
+        <h3>为什么开仓</h3>
+        <p id="explanation-entry"></p>
+      </section>
+      <section>
+        <h3>为什么平仓</h3>
+        <p id="explanation-exit"></p>
+      </section>
+      <section>
+        <h3>这笔赚了或亏了多少</h3>
+        <p id="explanation-net"></p>
+      </section>
+    </div>
+  </dialog>
   <footer>模拟成交按分钟 OHLC 和设定成本估算。回放与回测使用相同的规则。</footer>
 </body>
 </html>

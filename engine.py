@@ -66,6 +66,7 @@ class Position:
     direction: int
     entry_at: datetime
     entry_price: Decimal
+    entry_market_open: Decimal
     take_profit: Decimal
     stop_loss: Decimal
     signal: dict
@@ -295,7 +296,7 @@ class Simulator:
             return
         take = price * (1 + direction * self.config.take_profit / 100)
         stop = price * (1 - direction * self.config.stop_loss / 100)
-        self.position = Position(direction, bar.start, price, take, stop, signal)
+        self.position = Position(direction, bar.start, price, bar.open, take, stop, signal)
         signal.update(status="entered", resolved_at=bar.start, known_at=available_at(bar), entry_price=price)
 
     def try_exit(self, bar: Minute):
@@ -307,16 +308,16 @@ class Simulator:
 
         # Opening price is known to precede the other prices within the bar.
         if direction * (bar.open - stop) <= 0:
-            self.close(bar.open, bar.start, "stop_loss", "open")
+            self.close(bar.open, bar, "stop_loss", "open")
         elif direction * (bar.open - take) >= 0:
-            self.close(bar.open, bar.start, "take_profit", "open")
+            self.close(bar.open, bar, "take_profit", "open")
         elif direction * (adverse - stop) <= 0:
             ambiguous = direction * (favorable - take) >= 0
-            self.close(stop, bar.start, "stop_loss", "intrabar", ambiguous=ambiguous)
+            self.close(stop, bar, "stop_loss", "intrabar", ambiguous=ambiguous)
         elif direction * (favorable - take) >= 0:
-            self.close(take, bar.start, "take_profit", "intrabar")
+            self.close(take, bar, "take_profit", "intrabar")
 
-    def close(self, raw, at, reason, phase, *, ambiguous=False, reference_at=None):
+    def close(self, raw, bar: Minute, reason, phase, *, ambiguous=False, settlement_at=None):
         position, self.position = self.position, None
         price = self.execution_price(raw, -position.direction)
         gross = position.direction * (price - position.entry_price) * self.config.shares
@@ -330,10 +331,15 @@ class Simulator:
             "direction": position.direction,
             "entry_at": position.entry_at,
             "entry_price": position.entry_price,
-            "exit_at": at,
+            "entry_market_open": position.entry_market_open,
+            "exit_at": settlement_at or bar.start,
             "exit_price": price,
             "exit_phase": phase,
-            "reference_at": reference_at,
+            "reference_at": bar.start if settlement_at else None,
+            "exit_reference_price": raw,
+            "take_profit_price": position.take_profit,
+            "stop_loss_price": position.stop_loss,
+            "exit_bar": {"open": bar.open, "high": bar.high, "low": bar.low},
             "reason": reason,
             "ambiguous": ambiguous,
             "shares": self.config.shares,
@@ -350,8 +356,8 @@ class Simulator:
         if reference:
             self.last_visible_price = reference.close
             if self.position:
-                self.close(reference.close, self.at(DAY_CLOSE), "day_close", self.close_source,
-                           reference_at=reference.start)
+                self.close(reference.close, reference, "day_close", self.close_source,
+                           settlement_at=self.at(DAY_CLOSE))
         self.record_frame(self.at(DAY_CLOSE))
 
     def record_frame(self, stamp: datetime):

@@ -13,6 +13,7 @@ const precise = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 6 });
 const chart = new MarketChart(byId("market-chart"), byId("chart-tooltip"), selectTrade);
 const reasons = { take_profit: "止盈", stop_loss: "止损", day_close: "收盘平仓" };
 const phases = { open: "开盘跳空", intrabar: "分钟内", auction: "收盘价", estimated: "估算收盘价" };
+const trendMethods = { regression: "回归斜率", endpoints: "首尾涨跌幅" };
 const statuses = {
   neutral: "未超过趋势阈值",
   holding: "已有持仓，继续持有",
@@ -257,17 +258,91 @@ function exitLabel(trade) {
   return notes.join(" · ");
 }
 
+function tradeEvidence(trade) {
+  const { config, signals } = state.result;
+  const signal = signals[trade.signal_id - 1];
+  const price = value => "¥" + precise.format(value);
+  let decision;
+  if (signal.basis) {
+    const { close, upper, lower, buffer } = signal.basis;
+    const up = trade.direction === 1;
+    const limit = up ? Number(upper) + Number(buffer) : Number(lower) - Number(buffer);
+    decision = "前 " + config.lookback + " 根 K 线的区间是 " + price(lower) + "–" + price(upper)
+      + "，波动缓冲 " + price(buffer) + "。最新收盘 " + price(close)
+      + (up ? " 高于做多门槛 " : " 低于做空门槛 ") + price(limit) + "。";
+  } else {
+    const change = precise.format(signal.change) + "%";
+    const threshold = (trade.direction === 1 ? "+" : "−") + precise.format(config.threshold) + "%";
+    decision = trendMethods[config.algorithm] + "根据最近 " + config.lookback + " 根已收盘的 5 分钟 K 线，算出趋势幅度 "
+      + change + (trade.direction === 1 ? "，高于做多阈值 " : "，低于做空阈值 ") + threshold + "。";
+  }
+  const entry = clock(trade.signal_at) + " 发出" + side(trade.direction) + "信号。" + decision
+    + "下一根分钟线在 " + clock(trade.entry_at) + " 开盘，开盘价 " + price(trade.entry_market_open)
+    + "，模拟成交价 " + price(trade.entry_price) + "。";
+
+  let exit;
+  if (trade.reason === "day_close") {
+    const action = trade.direction === 1 ? "卖出多仓" : "买回空仓";
+    exit = clock(trade.exit_at) + " 到了日终仍有持仓，" + action + "。";
+    exit += trade.exit_phase === "estimated"
+      ? "缺少当天收盘价，用 " + clock(trade.reference_at) + " 的分钟收盘价 " + price(trade.exit_reference_price) + " 估算。"
+      : "以当日收盘价 " + price(trade.exit_reference_price) + " 为成交基准。";
+  } else {
+    const takeProfit = trade.reason === "take_profit";
+    const target = takeProfit ? trade.take_profit_price : trade.stop_loss_price;
+    const highTriggers = takeProfit === (trade.direction === 1);
+    const name = reasons[trade.reason];
+    if (trade.ambiguous) {
+      exit = clock(trade.exit_at) + " 这根分钟线最高 " + price(trade.exit_bar.high)
+        + "、最低 " + price(trade.exit_bar.low) + "，同时触及止盈价 " + price(trade.take_profit_price)
+        + " 和止损价 " + price(trade.stop_loss_price) + "。分钟线无法判断先后，因此以止损价为成交基准。";
+    } else if (trade.exit_phase === "open") {
+      exit = clock(trade.exit_at) + " 的开盘价 " + price(trade.exit_bar.open) + " 已达到或越过"
+        + name + "价 " + price(target) + "，所以以开盘价为成交基准。";
+    } else {
+      const observed = highTriggers ? trade.exit_bar.high : trade.exit_bar.low;
+      exit = clock(trade.exit_at) + " 这根分钟线的" + (highTriggers ? "最高价 " : "最低价 ")
+        + price(observed) + " 达到或越过" + name + "价 " + price(target) + "，所以以" + name + "价为成交基准。";
+    }
+  }
+  exit += "模拟成交价 " + price(trade.exit_price) + "。";
+  const net = "按模拟成交价计算，" + trade.shares + " 股的毛收益为 " + yen(trade.gross, true)
+    + "。扣除双边手续费 " + yen(trade.fees) + " 后，净收益为 " + yen(trade.net, true) + "。";
+  return { entry, exit, net };
+}
+
+function showTradeEvidence(trade) {
+  if (state.timer) pause();
+  const evidence = tradeEvidence(trade);
+  setText("explanation-title", "第 " + trade.id + " 笔成交 · " + side(trade.direction));
+  for (const [key, copy] of Object.entries(evidence)) setText("explanation-" + key, copy);
+  byId("trade-explanation").showModal();
+}
+
 function tradeRow(trade) {
   const link = document.createElement("button");
   link.type = "button";
   link.className = "row-link";
   link.textContent = "#" + trade.id;
   link.setAttribute("aria-label", "定位第 " + trade.id + " 笔成交");
+  const evidenceButton = document.createElement("button");
+  evidenceButton.type = "button";
+  evidenceButton.className = "trade-evidence-button";
+  evidenceButton.textContent = "看依据";
+  evidenceButton.setAttribute("aria-label", "查看第 " + trade.id + " 笔成交依据");
+  evidenceButton.setAttribute("aria-haspopup", "dialog");
+  evidenceButton.addEventListener("click", event => {
+    event.stopPropagation();
+    showTradeEvidence(trade);
+  });
+  const actions = document.createElement("div");
+  actions.className = "trade-row-actions";
+  actions.append(link, evidenceButton);
   const reason = trade.exit_phase === "estimated"
     ? exitLabel(trade) + "（参考 " + clock(trade.reference_at) + "）"
     : exitLabel(trade);
   const row = tableRow([
-    link, directionChip(trade.direction), clock(trade.signal_at),
+    actions, directionChip(trade.direction), clock(trade.signal_at),
     clock(trade.entry_at) + " / " + precise.format(trade.entry_price),
     clock(trade.exit_at) + " / " + precise.format(trade.exit_price),
     reason, trade.shares, yen(trade.gross, true), yen(trade.fees),
@@ -363,16 +438,19 @@ function exportRows() {
   if (!rows.length) return;
   const header = isTrades
     ? ["编号", "方向", "信号时间", "开仓时间", "开仓价", "平仓时间", "平仓价", "退出原因", "撮合方式", "估算参考时间",
-      "股数", "毛收益_日元", "手续费_日元", "净收益_日元", "累计净收益_日元"]
+      "股数", "毛收益_日元", "手续费_日元", "净收益_日元", "累计净收益_日元", "开仓依据", "平仓依据"]
     : ["编号", "判断时间", "方向", "趋势幅度_百分比", "处理结果", "处理时间"];
   if (!isTrades && state.result.config.algorithm === "breakout") {
     header[3] = "越界幅度_百分比";
     header.push("收盘价", "区间下沿", "区间上沿", "平均真实波幅", "波动缓冲", "判断依据");
   }
   const records = rows.map(item => {
-    if (isTrades) return [item.id, side(item.direction), item.signal_at, item.entry_at, item.entry_price, item.exit_at,
-      item.exit_price, exitLabel(item), phases[item.exit_phase], item.reference_at, item.shares,
-      item.gross, item.fees, item.net, item.cumulative];
+    if (isTrades) {
+      const { entry, exit } = tradeEvidence(item);
+      return [item.id, side(item.direction), item.signal_at, item.entry_at, item.entry_price, item.exit_at,
+        item.exit_price, exitLabel(item), phases[item.exit_phase], item.reference_at, item.shares,
+        item.gross, item.fees, item.net, item.cumulative, entry, exit];
+    }
     const record = [item.id, item.at, side(item.direction), item.change, statuses[item.status], item.resolved_at];
     if (item.basis) {
       const basis = item.basis;
