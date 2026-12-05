@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#102927">
+  <title>日股模拟交易台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/dashboard.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>日股模拟交易台</div>
+      <div class="session-note"><span></span>本地模拟 <b aria-hidden="true">·</b> 东京时间 JST</div>
+    </div>
+  </header>
+  <main class="workspace">
+    <aside class="sidebar panel">
+      <form id="strategy">
+        <section class="settings-block">
+          <div class="field-heading section-heading">
+            <h2>行情数据</h2>
+            <button class="help-trigger" type="button" aria-label="行情文件说明" aria-describedby="csv-help"><span aria-hidden="true">!</span></button>
+            <span class="field-tooltip" id="csv-help" role="tooltip">选择 UTF-8 的 1 分钟行情 CSV，包含 timestamp_jst、open、high、low、close、volume 六列。含多个交易日时，每次回测选其中一天。</span>
+          </div>
+          <div class="file-box">
+            <span class="file-icon" aria-hidden="true">↥</span>
+            <strong id="filename">正在读取示例…</strong>
+            <span id="file-meta" class="muted">UTF-8 分钟行情 CSV</span>
+            <label class="button secondary file-button">选择 CSV
+              <input type="file" id="file-picker" accept=".csv,text/csv" aria-label="选择 CSV" aria-describedby="csv-help">
+            </label>
+            <button type="button" id="sample" class="text-button">使用内置示例</button>
+          </div>
+          <label class="field"><span>交易日</span><select id="day" required aria-describedby="day-meta"></select></label>
+          <p class="field-note" id="day-meta"></p>
+        </section>
+        <section class="settings-block">
+          <h2>趋势策略</h2>
+          <div class="field field-with-help">
+            <div class="field-heading">
+              <label for="trend-method">判断方式</label>
+              <button class="help-trigger" type="button" aria-label="判断方式说明" aria-describedby="trend-method-help"><span aria-hidden="true">!</span></button>
+              <span class="field-tooltip" id="trend-method-help" role="tooltip">回归斜率用窗口内所有收盘价拟合趋势，首尾涨跌幅只比较第一根和最后一根，区间突破用历史最高价、最低价和波动缓冲判断方向。</span>
+            </div>
+            <select id="trend-method" name="algorithm" aria-describedby="trend-method-help">
+              <option value="regression">回归斜率</option>
+              <option value="endpoints">首尾涨跌幅</option>
+              <option value="breakout">区间突破 + 波动过滤</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <div class="field field-with-help">
+              <div class="field-heading">
+                <label for="lookback">观察根数</label>
+                <button class="help-trigger" type="button" aria-label="观察根数说明" aria-describedby="lookback-help"><span aria-hidden="true">!</span></button>
+                <span class="field-tooltip" id="lookback-help" role="tooltip">每根是已经收盘的 5 分钟 K 线。区间突破用最新 K 线之前的 N 根来划区间。午休或缺分钟后重新累积。</span>
+              </div>
+              <span class="input-unit"><input id="lookback" name="lookback" type="number" min="2" max="35" step="1" value="3" aria-describedby="lookback-help" required><span>根</span></span>
+            </div>
+            <div class="field field-with-help" id="threshold-field">
+              <div class="field-heading">
+                <label for="threshold">趋势阈值</label>
+                <button class="help-trigger" type="button" aria-label="趋势阈值说明" aria-describedby="threshold-help"><span aria-hidden="true">!</span></button>
+                <span class="field-tooltip" id="threshold-help" role="tooltip">以 0.10% 为例，趋势幅度高于 +0.10% 发出做多信号，低于 −0.10% 发出做空信号，中间观望。</span>
+              </div>
+              <span class="input-unit"><input id="threshold" name="threshold" type="number" min="0" max="100" step="any" value="0.10" aria-describedby="threshold-help" required><span>%</span></span>
+            </div>
+            <div class="field field-with-help" id="atr-field" hidden>
+              <div class="field-heading">
+                <label for="atr-buffer">波动缓冲</label>
+                <button class="help-trigger" type="button" aria-label="波动缓冲说明" aria-describedby="atr-help"><span aria-hidden="true">!</span></button>
+                <span class="field-tooltip" id="atr-help" role="tooltip">最新收盘价越过历史区间后，还要超过平均真实波幅 × 缓冲倍数。若平均波幅是 ¥12，填 0.25 倍就须再越过 ¥3。</span>
+              </div>
+              <span class="input-unit"><input id="atr-buffer" name="atr_buffer" type="number" min="0" max="10" step="any" value="0.25" aria-describedby="atr-help" required disabled><span>倍</span></span>
+            </div>
+          </div>
+        </section>
+        <section class="settings-block">
+          <h2>仓位与成本</h2>
+          <div class="field-row">
+            <div class="field field-with-help">
+              <div class="field-heading">
+                <label for="take-profit">止盈</label>
+                <button class="help-trigger" type="button" aria-label="止盈说明" aria-describedby="take-profit-help"><span aria-hidden="true">!</span></button>
+                <span class="field-tooltip" id="take-profit-help" role="tooltip">按开仓价计算。做多时上涨、做空时下跌达到设定比例，就触发止盈。以 ¥4,700 买入为例，止盈 0.30% 的触发价是 ¥4,714.10。</span>
+              </div>
+              <span class="input-unit"><input id="take-profit" name="take_profit" type="number" min="0" max="99" step="any" value="0.30" aria-describedby="take-profit-help" required><span>%</span></span>
+            </div>
+            <div class="field field-with-help">
+              <div class="field-heading">
+                <label for="stop-loss">止损</label>
+                <button class="help-trigger" type="button" aria-label="止损说明" aria-describedby="stop-loss-help"><span aria-hidden="true">!</span></button>
+                <span class="field-tooltip" id="stop-loss-help" role="tooltip">按开仓价计算。做多时下跌、做空时上涨达到设定比例，就触发止损。以 ¥4,700 买入为例，止损 0.20% 的触发价是 ¥4,690.60。跳空时亏损可能更大。</span>
+              </div>
+              <span class="input-unit"><input id="stop-loss" name="stop_loss" type="number" min="0" max="99" step="any" value="0.20" aria-describedby="stop-loss-help" required><span>%</span></span>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field field-with-help">
+              <div class="field-heading">
+                <label for="capital">初始资金</label>
+                <button class="help-trigger" type="button" aria-label="初始资金说明" aria-describedby="capital-help"><span aria-hidden="true">!</span></button>
+                <span class="field-tooltip" id="capital-help" role="tooltip">模拟账户起始余额，单位是日元。可用资金不足以覆盖成交价 × 股数和开仓手续费时，跳过这次开仓。</span>
+              </div>
+              <span class="input-unit"><input id="capital" name="capital" type="number" min="0" max="1000000000000" step="any" value="1000000" aria-describedby="capital-help" required><span>¥</span></span>
+            </div>
+            <div class="field field-with-help">
+              <div class="field-heading">
+                <label for="shares">每笔股数</label>
+                <button class="help-trigger" type="button" aria-label="每笔股数说明" aria-describedby="shares-help"><span aria-hidden="true">!</span></button>
+                <span class="field-tooltip" id="shares-help" role="tooltip">每次开仓使用的固定股数。持有 100 股时，每股向盈利方向变动 ¥1，扣除成本前赚 ¥100。</span>
+              </div>
+              <span class="input-unit"><input id="shares" name="shares" type="number" min="1" max="100000000" step="1" value="100" aria-describedby="shares-help" required><span>股</span></span>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field field-with-help">
+              <div class="field-heading">
+                <label for="fee">单边手续费</label>
+                <button class="help-trigger" type="button" aria-label="单边手续费说明" aria-describedby="fee-help"><span aria-hidden="true">!</span></button>
+                <span class="field-tooltip" id="fee-help" role="tooltip">开仓和平仓各扣一次固定费用。填 ¥10，一笔来回共扣 ¥20。</span>
+              </div>
+              <span class="input-unit"><input id="fee" name="fee" type="number" min="0" max="10000000" step="any" value="0" aria-describedby="fee-help" required><span>¥</span></span>
+            </div>
+            <div class="field field-with-help">
+              <div class="field-heading">
+                <label for="slippage">单边滑点</label>
+                <button class="help-trigger" type="button" aria-label="单边滑点说明" aria-describedby="slippage-help"><span aria-hidden="true">!</span></button>
+                <span class="field-tooltip" id="slippage-help" role="tooltip">1 bps = 0.01%。开仓和平仓都计入滑点。参考价 ¥4,700、滑点 2 bps 时，买入价上调 ¥0.94，卖出价下调 ¥0.94。</span>
+              </div>
+              <span class="input-unit"><input id="slippage" name="slippage_bps" type="number" min="0" max="1000" step="any" value="0" aria-describedby="slippage-help" required><span>bps</span></span>
+            </div>
+          </div>
+        </section>
+        <div class="actions">
+          <button class="button primary" type="submit" id="run">运行回测 <span aria-hidden="true">→</span></button>
+          <button class="button secondary" type="submit" id="replay">逐分钟回放</button>
+        </div>
+        <p id="settings-status" role="status" class="settings-status"></p>
+      </form>
+    </aside>
+    <div class="results">
+      <section class="overview" aria-labelledby="instrument">
+        <div class="overview-top">
+          <div><p class="overview-date" id="report-date">当日回测</p><h1 id="instrument">交易概览</h1></div>
+          <div class="run-state" id="run-state">等待数据</div>
+        </div>
+        <div class="metrics">
+          <div class="metric total">
+            <div class="field-heading metric-heading">
+              <span>净收益</span>
+              <button class="help-trigger" type="button" aria-label="净收益说明" aria-describedby="net-help"><span aria-hidden="true">!</span></button>
+              <span class="field-tooltip" id="net-help" role="tooltip">已平仓交易的盈亏合计，已计入手续费和滑点。下方收益率是净收益除以初始资金。</span>
+            </div>
+            <strong id="net">—</strong><small id="return">—</small>
+          </div>
+          <div class="metric"><span id="equity-label">期末资金</span><strong id="equity">—</strong><small id="fees">—</small></div>
+          <div class="metric"><span>成交笔数</span><strong id="trade-count">—</strong><small id="win-rate">—</small></div>
+          <div class="metric">
+            <div class="field-heading metric-heading">
+              <span>最大回撤</span>
+              <button class="help-trigger" type="button" aria-label="最大回撤说明" aria-describedby="drawdown-help"><span aria-hidden="true">!</span></button>
+              <span class="field-tooltip" id="drawdown-help" role="tooltip">资金曲线从先前高点下跌的最大比例，包含持仓浮动盈亏。从 ¥100 万跌到 ¥98 万，回撤是 2%。</span>
+            </div>
+            <strong id="drawdown">—</strong><small>以资金曲线峰值计</small>
+          </div>
+        </div>
+      </section>
+      <section class="panel chart-panel" aria-labelledby="chart-heading">
+        <div class="panel-header">
+          <div><h2 id="chart-heading">盘中走势</h2><p id="chart-meta" class="muted">5 分钟 K 线 · JST</p></div>
+          <div class="segmented" aria-label="图表类型">
+            <button type="button" id="price-chart" aria-pressed="true">K 线</button>
+            <button type="button" id="equity-chart" aria-pressed="false">资金曲线</button>
+          </div>
+        </div>
+        <div class="chart-wrap" id="chart-wrap">
+          <canvas id="market-chart" aria-label="盘中 K 线和模拟成交图。可在下方查看交易明细。" role="img"></canvas>
+          <div class="chart-tooltip" id="chart-tooltip" hidden></div>
+        </div>
+        <div class="chart-bottom">
+          <div id="chart-legend" class="legend">
+            <span><i class="long-mark"></i>做多</span>
+            <span><i class="short-mark"></i>做空</span>
+            <span><i class="exit-mark"></i>平仓</span>
+            <span><i class="gap-mark"></i>缺分钟</span>
+          </div>
+          <span class="muted" id="chart-position"></span>
+        </div>
+        <div id="playback" class="playback" hidden>
+          <button class="button secondary" id="toggle-play" type="button">播放</button>
+          <button class="button secondary" id="step" type="button">单步</button>
+          <input type="range" id="playhead" min="0" value="0" aria-label="回放进度">
+          <output id="play-time">09:00</output>
+          <select id="speed" aria-label="回放速度"><option value="1">1×</option><option value="4" selected>4×</option><option value="12">12×</option><option value="30">30×</option></select>
+        </div>
+        <details class="quality" id="quality" hidden><summary id="quality-summary">数据质量</summary><p id="quality-detail"></p></details>
+      </section>
+      <section class="panel ledger" aria-labelledby="ledger-heading">
+        <div class="panel-header">
+          <div><h2 id="ledger-heading">交易复盘</h2><p class="muted" id="ledger-meta">查看模拟成交与策略信号</p></div>
+          <button type="button" class="button secondary" id="export" disabled>导出 CSV <span aria-hidden="true">↓</span></button>
+        </div>
+        <div class="ledger-tools">
+          <div class="ledger-tabs" aria-label="复盘内容">
+            <button type="button" id="trades-tab" aria-pressed="true">逐笔成交</button>
+            <button type="button" id="signals-tab" aria-pressed="false">信号记录</button>
+          </div>
+          <div class="filters">
+            <select id="direction" aria-label="按交易方向筛选"><option value="">全部方向</option><option value="1">做多</option><option value="-1">做空</option><option value="0" hidden>观望</option></select>
+            <div class="field-heading">
+              <select id="reason" aria-label="按出场原因筛选" aria-describedby="exit-reason-help"><option value="">全部出场原因</option><option value="take_profit">止盈</option><option value="stop_loss">止损</option><option value="day_close">收盘平仓</option></select>
+              <button class="help-trigger" type="button" aria-label="出场原因说明" aria-describedby="exit-reason-help"><span aria-hidden="true">!</span></button>
+              <span class="field-tooltip" id="exit-reason-help" role="tooltip">收盘时还有持仓，就在模拟中卖出多仓或买回空仓，不留到次日。优先用 15:30 的收盘价。缺这条行情时，用当天最后一条连续交易价格估算。</span>
+            </div>
+          </div>
+        </div>
+        <div class="table-wrap" id="table-wrap"><table><thead id="table-head"></thead><tbody id="table-body"></tbody></table></div>
+        <p id="ledger-empty" class="empty">运行回测后，成交会显示在这里。</p>
+      </section>
+    </div>
+  </main>
+  <footer>模拟成交按分钟 OHLC 和设定成本估算。回放与回测使用相同的规则。</footer>
+</body>
+</html>
